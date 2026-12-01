@@ -64,3 +64,9 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .fc .bk-list .bk-badge-case { background: #f0f5fb; color: #1f4473; box-shadow: inset 0 0 0 1px #dce7f4; }
 .fc .bk-list .bk-reason { width: 100%; color: #64748b; font-size: .82rem; }
 .fc .fc-list-event-dot { border-color: #1f4473; }
+
+/* Booked days in date pickers (1 booking per day) */
+.flatpickr-day.is-booked, .flatpickr-day.is-booked:hover { background: #fff1f2 !important; color: #e11d48 !important; text-decoration: line-through; border-color: transparent !important; cursor: not-allowed; }
+.flatpickr-day.is-booked.prevMonthDay, .flatpickr-day.is-booked.nextMonthDay { opacity: .5; }
+/* staff picker: booked days stay selectable */
+#bookingModal ~ .flatpickr-calendar .flatpickr-day.is-booked, .flatpickr-day.is-booked:not(.flatpickr-disabled) { cursor: pointer; }

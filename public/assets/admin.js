@@ -207,8 +207,13 @@ $$('#userModal [data-close]').forEach((el) => el.addEventListener('click', () =>
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !Swal.isVisible()) { closeModal('#bookingModal'); closeModal('#userModal'); } });
 
 const bForm = $('#bookingForm');
-const bEnd = thaiDatePicker('#bEnd');
+// Staff see booked days marked (excluding the booking being edited) but may still pick them and override.
+let editingId = null;
+const staffBooked = () => bookedDayMap(bookings, editingId);
+const markBooked = { onDayCreate: bookedDayOptions(staffBooked).onDayCreate };
+const bEnd = thaiDatePicker('#bEnd', markBooked);
 const bDate = thaiDatePicker('#bDate', {
+  ...markBooked,
   onChange: () => {
     const s = bForm.meeting_date.value;
     if (s && (!bForm.end_date.value || bForm.end_date.value < s)) bEnd.setDate(s, false);
@@ -224,6 +229,7 @@ function openBookingModal(b) {
   bForm.id.value = b?.id || '';
   ['court_name', 'start_time', 'end_time', 'black_case', 'red_case', 'reason', 'contact_name', 'phone', 'ip_address', 'note'].forEach((k) => { bForm[k].value = b?.[k] || ''; });
   bForm.status.value = b?.status || 'confirmed';
+  editingId = b?.id ?? null;
   bEnd.set('minDate', null); bEnd.clear();
   if (b) { bDate.setDate(b.meeting_date, true, 'Y-m-d'); bEnd.setDate(endDateOf(b), false, 'Y-m-d'); } else { bDate.setDate(new Date(), true); bForm.start_time.value = '08:30'; bForm.end_time.value = '16:30'; }
   $('#bookingMeta').innerHTML = b

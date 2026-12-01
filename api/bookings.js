@@ -70,17 +70,18 @@ async function findConflicts(v, excludeId = 0) {
             to_char(COALESCE(end_date, meeting_date),'YYYY-MM-DD') AS end_date,
             to_char(start_time,'HH24:MI') AS start_time, to_char(end_time,'HH24:MI') AS end_time
        FROM bookings
-      WHERE meeting_date <= $5::date AND COALESCE(end_date, meeting_date) >= $1::date
+      WHERE meeting_date <= $3::date AND COALESCE(end_date, meeting_date) >= $1::date
         AND status <> 'cancelled'
-        AND start_time < $3::time AND end_time > $2::time
-        AND id <> $4
+        AND id <> $2
       ORDER BY meeting_date, start_time`,
-    [v.meeting_date, v.start_time, v.end_time, excludeId, v.end_date]
+    [v.meeting_date, excludeId, v.end_date]
   );
 }
 
-function conflictError(conflicts) {
-  return new HttpError(409, 'ช่วงเวลานี้มีการจองแล้ว', { conflicts });
+/** One booking per day: any day already booked (not cancelled) blocks the whole day.
+    Public bookings can never override; staff may override after confirming (force). */
+function conflictError(conflicts, { canOverride = false } = {}) {
+  return new HttpError(409, 'วันที่เลือกมีการจองแล้ว ไม่สามารถจองซ้ำได้', { conflicts, blocked: true, canOverride });
 }
 
 async function importItems(items, me) {
@@ -154,9 +155,9 @@ export default handler(async (req, res) => {
     let me = null;
     if (session) { try { me = await requireUser(req); } catch { me = null; } }
 
-    if (!data.force) {
+    if (!(me && data.force)) {
       const conflicts = await findConflicts(v);
-      if (conflicts.length) throw conflictError(conflicts);
+      if (conflicts.length) throw conflictError(conflicts, { canOverride: !!me });
     }
     const status = me && STATUSES.includes(data.status) ? data.status : 'confirmed';
     const note = me ? str(data.note, 1000) : '';
@@ -180,7 +181,7 @@ export default handler(async (req, res) => {
     const status = STATUSES.includes(data.status) ? data.status : 'confirmed';
     if (!data.force && status !== 'cancelled') {
       const conflicts = await findConflicts(v, id);
-      if (conflicts.length) throw conflictError(conflicts);
+      if (conflicts.length) throw conflictError(conflicts, { canOverride: true });
     }
     const rows = await q(
       `UPDATE bookings SET court_name=$1, meeting_date=$2, end_date=$15, start_time=$3, end_time=$4, black_case=$5, red_case=$6,

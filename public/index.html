@@ -106,6 +106,11 @@
                 </div>
               </div>
               <div id="dayHint" class="hidden mt-3 rounded-xl bg-navy-50 text-navy-800 text-sm px-4 py-3"></div>
+              <div class="mt-3 rounded-xl bg-rose-50 ring-1 ring-rose-100 text-rose-800 text-sm px-4 py-3">
+                <div class="font-semibold"><i class="fa-solid fa-ban mr-1"></i> ไม่สามารถจองวันที่มีนัดอยู่แล้วได้ (1 วัน รับจองได้ 1 รายการ)</div>
+                <div class="mt-1 text-rose-700">วันที่มีการจองแล้วจะแสดงเป็น<span class="mx-1 px-1.5 rounded bg-white line-through text-rose-600 ring-1 ring-rose-200">สีแดงขีดฆ่า</span>และเลือกไม่ได้ในปฏิทินเลือกวัน</div>
+                <div id="bookedSoon" class="mt-2 flex flex-wrap gap-1.5"></div>
+              </div>
             </fieldset>
 
             <fieldset>
@@ -319,6 +324,7 @@
       try {
         const { data } = await api('/api/bookings');
         bookings = data;
+        refreshBookedDays();
         renderSummary();
         applyFilter();
         if (calendar) renderCalendar();
@@ -339,24 +345,50 @@
     const DEFAULT_START = '08:30', DEFAULT_END = '16:30';
 
     let prevStart = '';
+    let booked = new Map();              // 'YYYY-MM-DD' -> bookings on that day
+    const getBooked = () => booked;
     const datePicker = thaiDatePicker('#meeting_date', {
       minDate: 'today',
+      ...bookedDayOptions(getBooked),
       onChange: () => {
         datePicker.altInput.classList.remove('is-invalid');
-        const start = form.meeting_date.value;
-        if (start) {
-          endPicker.set('minDate', start);
-          // keep "single day" unless the person already picked a later end date
-          if (!form.end_date.value || form.end_date.value === prevStart || form.end_date.value < start) endPicker.setDate(start, false);
-        }
-        prevStart = start;
+        syncEndPicker();
         updateDayHint();
       },
     });
     const endPicker = thaiDatePicker('#end_date', {
       minDate: 'today',
+      ...bookedDayOptions(getBooked),
       onChange: () => updateDayHint(),
     });
+    /** End date: from start until the day before the next booked day. */
+    function syncEndPicker() {
+      const start = form.meeting_date.value;
+      if (!start) { prevStart = ''; return; }
+      const maxEnd = lastFreeDayFrom(booked, start);
+      endPicker.set('minDate', start);
+      endPicker.set('maxDate', maxEnd);
+      const cur = form.end_date.value;
+      // keep "single day" unless a valid later end date was already picked
+      if (!cur || cur === prevStart || cur < start || cur > maxEnd) endPicker.setDate(start, false);
+      prevStart = start;
+    }
+    /** Called after bookings load: refresh disabled days, move off a day that just became booked. */
+    function refreshBookedDays() {
+      booked = bookedDayMap(bookings);
+      const today = todayYMD();
+      if (form.meeting_date.value && booked.has(form.meeting_date.value)) {
+        datePicker.setDate(firstFreeDay(booked, form.meeting_date.value < today ? today : form.meeting_date.value), false);
+      }
+      datePicker.redraw(); endPicker.redraw();
+      syncEndPicker();
+      const upcoming = [...booked.keys()].filter((d) => d >= today).sort();
+      const soon = upcoming.slice(0, 12);
+      document.getElementById('bookedSoon').innerHTML = soon.length
+        ? '<span class="text-rose-700 mr-1">วันที่มีนัดแล้ว:</span>' + soon.map((d) => `<span class="inline-flex rounded-full bg-white ring-1 ring-rose-200 px-2 py-0.5 text-xs font-medium text-rose-700" title="${esc(booked.get(d).map((b) => b.court_name).join(', '))}">${thaiDate(d, { short: true })}</span>`).join('') + (upcoming.length > soon.length ? '<span class="text-xs text-rose-500 self-center">…</span>' : '')
+        : '<span class="text-emerald-700"><i class="fa-solid fa-circle-check mr-1"></i>ขณะนี้ยังไม่มีวันที่ถูกจอง</span>';
+      updateDayHint();
+    }
     function rangeOf() {
       const s = form.meeting_date.value;
       const e = form.end_date.value && form.end_date.value > s ? form.end_date.value : s;
@@ -380,7 +412,7 @@
       FIELDS.forEach((f) => { if (f !== 'meeting_date' && f !== 'end_date') form[f].value = ''; });
       prevStart = '';
       endPicker.clear();
-      datePicker.setDate(new Date(), true);
+      datePicker.setDate(firstFreeDay(booked, todayYMD()), true);
       form.start_time.value = DEFAULT_START;
       form.end_time.value = DEFAULT_END;
       const last = useMemory ? FormMemory.read().last : null;
@@ -399,14 +431,13 @@
         : 'จองวันเดียว — เลือกวันอื่นหากต้องการจองต่อเนื่องหลายวัน';
       if (!range.meeting_date) return hint.classList.add('hidden');
       const label = thaiDateRange(range, { weekday: days === 1 });
-      const overlap = bookings
-        .filter((r) => r.meeting_date <= range.end_date && endDateOf(r) >= range.meeting_date)
-        .sort((a, b) => (a.meeting_date + a.start_time).localeCompare(b.meeting_date + b.start_time));
+      const taken = bookedInRange(booked, range.meeting_date, range.end_date);
       hint.classList.remove('hidden');
-      hint.innerHTML = overlap.length
-        ? `<i class="fa-solid fa-circle-info mr-1"></i> ${label} มีการจองแล้ว: ` +
-          overlap.map((r) => `<b>${days > 1 || dayCount(r) > 1 ? thaiDateRange(r, { short: true }) + ' ' : ''}${r.start_time}–${r.end_time}</b>`).join(', ')
-        : `<i class="fa-solid fa-circle-check mr-1 text-emerald-600"></i> ${label} ยังไม่มีการจอง`;
+      hint.className = `mt-3 rounded-xl text-sm px-4 py-3 ${taken.length ? 'bg-rose-600 text-white' : 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-100'}`;
+      hint.innerHTML = taken.length
+        ? `<i class="fa-solid fa-triangle-exclamation mr-1"></i> <b>ไม่สามารถจองได้</b> — ${taken.map((d) => thaiDate(d, { short: true })).join(', ')} มีการจองแล้ว: ` +
+          [...new Set(taken.flatMap((d) => booked.get(d)))].map((r) => `${esc(r.court_name)} ${r.start_time}–${r.end_time} น.`).join(', ') + ' กรุณาเลือกวันอื่น'
+        : `<i class="fa-solid fa-circle-check mr-1"></i> ${label} <b>ว่าง</b> สามารถจองได้`;
     }
 
     form.addEventListener('reset', (e) => {
@@ -433,6 +464,7 @@
       FIELDS.forEach((f) => { if (form[f].required && !data[f]) invalid.push(f); });
       if (data.ip_address && !/^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(data.ip_address)) invalid.push('ip_address');
       if (data.start_time && data.end_time && data.end_time <= data.start_time) invalid.push('end_time');
+      if (data.meeting_date && bookedInRange(booked, data.meeting_date, data.end_date).length) invalid.push('meeting_date');
       FIELDS.forEach((f) => {
         const el = f === 'meeting_date' ? datePicker.altInput : form[f];
         el.classList.toggle('is-invalid', invalid.includes(f));
@@ -461,12 +493,12 @@
       </table>`;
     }
 
-    async function submitBooking(data, force = false) {
+    async function submitBooking(data) {
       const btn = document.getElementById('submitBtn');
       btn.disabled = true;
       SwalTheme.fire({ title: 'กำลังบันทึก…', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
       try {
-        await api('/api/bookings', { method: 'POST', data: { ...data, force } });
+        await api('/api/bookings', { method: 'POST', data });
         FormMemory.save(data, REMEMBER);
         await SwalTheme.fire({ icon: 'success', title: 'บันทึกการจองเรียบร้อย', html: summaryTable(data), width: 640 });
         applyDefaults();
@@ -474,8 +506,11 @@
         showTab('list');
       } catch (err) {
         Swal.close();
-        if (err.status === 409 && await confirmConflict(err)) return submitBooking(data, true);
-        if (err.status !== 409) alertError(err, 'บันทึกไม่สำเร็จ');
+        if (err.status === 409) {
+          // someone else booked this day in the meantime
+          await alertDayTaken(err);
+          await load();
+        } else alertError(err, 'บันทึกไม่สำเร็จ');
       } finally {
         btn.disabled = false;
       }
@@ -488,6 +523,9 @@
         const msgs = [];
         if (invalid.includes('ip_address') && data.ip_address) msgs.push('รูปแบบ IP Address ไม่ถูกต้อง');
         if (invalid.includes('end_time') && data.end_time) msgs.push('เวลาสิ้นสุดต้องหลังเวลาเริ่ม');
+        if (invalid.includes('meeting_date') && data.meeting_date) {
+          return SwalTheme.fire({ icon: 'error', title: 'วันที่เลือกมีการจองแล้ว', text: 'ไม่สามารถจองวันที่มีนัดอยู่แล้วได้ กรุณาเลือกวันอื่น' });
+        }
         return SwalTheme.fire({ icon: 'warning', title: 'กรุณาตรวจสอบข้อมูล', text: msgs.join(' · ') || 'กรอกข้อมูลในช่องที่มีกรอบสีแดงให้ครบ' });
       }
       const ok = await SwalTheme.fire({

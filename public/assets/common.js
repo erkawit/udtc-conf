@@ -92,18 +92,76 @@ function confirmDanger(title, text, confirmText = 'ยืนยันการ�
 }
 
 /** Ask to proceed when the slot overlaps existing bookings (HTTP 409). */
+function conflictListHtml(err) {
+  return (err.data?.conflicts || [])
+    .map((c) => `<li class="py-1"><b>${c.meeting_date ? thaiDateRange(c, { short: true }) : ''}</b> · ${esc(c.start_time)}–${esc(c.end_time)} น. ${esc(c.court_name)}</li>`).join('');
+}
+
+/** Public page: a booked day can never be booked again. */
+function alertDayTaken(err) {
+  return SwalTheme.fire({
+    icon: 'error',
+    title: 'วันที่เลือกมีการจองแล้ว',
+    html: `<div class="text-left"><p class="mb-2">ไม่สามารถจองซ้ำในวันที่มีนัดอยู่แล้วได้:</p><ul class="list-disc pl-6 text-sm text-slate-700">${conflictListHtml(err)}</ul><p class="mt-3 text-sm">กรุณาเลือกวันอื่น หรือติดต่อเจ้าหน้าที่ศาลจังหวัดอุดรธานี</p></div>`,
+    confirmButtonText: 'เลือกวันใหม่',
+  });
+}
+
+/** Staff only: may override after an explicit confirmation. */
 async function confirmConflict(err) {
-  const list = (err.data?.conflicts || [])
-    .map((c) => `<li class="py-1"><b>${c.meeting_date ? thaiDateRange(c, { short: true }) + ' · ' : ''}${esc(c.start_time)}–${esc(c.end_time)} น.</b> ${esc(c.court_name)}</li>`).join('');
+  if (!err.data?.canOverride) { await alertDayTaken(err); return false; }
   const r = await SwalTheme.fire({
     icon: 'warning',
-    title: 'ช่วงเวลานี้มีการจองแล้ว',
-    html: `<div class="text-left"><p class="mb-2">มีรายการที่เวลาทับซ้อนกัน:</p><ul class="list-disc pl-6 text-sm text-slate-700">${list}</ul><p class="mt-3 text-sm">ต้องการบันทึกต่อหรือไม่?</p></div>`,
+    title: 'วันที่เลือกมีการจองแล้ว',
+    html: `<div class="text-left"><p class="mb-2">ตามเงื่อนไข 1 วันรับจองได้ 1 รายการ แต่มีรายการอยู่แล้ว:</p><ul class="list-disc pl-6 text-sm text-slate-700">${conflictListHtml(err)}</ul><p class="mt-3 text-sm">ในฐานะเจ้าหน้าที่ ท่านยืนยันจะบันทึกซ้อนหรือไม่?</p></div>`,
     showCancelButton: true,
-    confirmButtonText: 'บันทึกต่อ',
+    confirmButtonText: 'บันทึกซ้อน (เจ้าหน้าที่)',
     cancelButtonText: 'กลับไปแก้ไข',
   });
   return r.isConfirmed;
+}
+
+/* ---------- Booked-day helpers (1 booking per day) ---------- */
+/** Map 'YYYY-MM-DD' -> bookings occupying that day (cancelled ignored). */
+function bookedDayMap(list, excludeId = null) {
+  const map = new Map();
+  (list || []).forEach((b) => {
+    if (b.status === 'cancelled' || (excludeId != null && String(b.id) === String(excludeId))) return;
+    for (let i = 0, n = Math.min(dayCount(b), 62); i < n; i++) {
+      const ymd = addDaysYMD(b.meeting_date, i);
+      if (!map.has(ymd)) map.set(ymd, []);
+      map.get(ymd).push(b);
+    }
+  });
+  return map;
+}
+function firstFreeDay(map, fromYmd) {
+  let d = fromYmd;
+  for (let i = 0; i < 400 && map.has(d); i++) d = addDaysYMD(d, 1);
+  return d;
+}
+/** Last day you can extend to from `start` before hitting a booked day (max 31 days). */
+function lastFreeDayFrom(map, start) {
+  let d = start;
+  for (let i = 0; i < 30; i++) { const n = addDaysYMD(d, 1); if (map.has(n)) break; d = n; }
+  return d;
+}
+function bookedInRange(map, s, e) {
+  const out = [];
+  for (let d = s, i = 0; d <= e && i < 62; d = addDaysYMD(d, 1), i++) if (map.has(d)) out.push(d);
+  return out;
+}
+/** flatpickr options that grey-out and label booked days. getMap is called on every redraw. */
+function bookedDayOptions(getMap) {
+  return {
+    disable: [(date) => getMap().has(toYMD(date))],
+    onDayCreate: (_, __, ___, el) => {
+      const items = getMap().get(toYMD(el.dateObj));
+      if (!items) return;
+      el.classList.add('is-booked');
+      el.title = 'มีการจองแล้ว: ' + items.map((b) => `${b.court_name} ${b.start_time}–${b.end_time}`).join(', ');
+    },
+  };
 }
 
 /* ---------- Flatpickr Thai (Buddhist year display) ---------- */

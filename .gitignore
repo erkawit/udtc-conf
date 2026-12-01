@@ -1,0 +1,7 @@
+node_modules/
+.env
+.env.local
+.vercel/
+.DS_Store
+# ไฟล์ฐานข้อมูลระบบอื่น ห้ามอัปขึ้น GitHub
+summons-*.sql
